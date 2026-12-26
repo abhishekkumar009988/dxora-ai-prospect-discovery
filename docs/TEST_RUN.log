@@ -2,9 +2,10 @@
 Python 3.12.16
 pytest 9.2.0
 # Synthetic profiles and mocked search responses. No live provider requests.
-# tests/test_deduplication.py checks all six input orders for a shared inbox,
-# transitive matches, stable ordering of namesakes and repeated profile details.
+# tests/test_deduplication.py covers shared inboxes and stable profile matching.
+# tests/test_search_cache.py covers empty and nonempty partial results, recovery,
+# cache reuse after a complete search and expiry of complete empty results.
 $ python -m pytest -q --disable-warnings
-...........................                                              [100%]
-27 passed, 1 warning in 1.15s
+..............................                                           [100%]
+30 passed, 1 warning in 1.14s
 # Deprecation notice from Starlette TestClient for its httpx dependency.
