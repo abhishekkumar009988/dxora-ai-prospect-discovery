@@ -1,40 +1,61 @@
-# Dxora Prospect Discovery API
+# Dxora · Prospect Discovery API
 
-A FastAPI service that turns a natural-language query into an audience and location, searches indexed public profiles across six platforms and returns matching profiles as JSON. The service extracts contact details from search results and omits missing contacts.
+Dxora converts a natural-language audience and location into six site-specific searches. It validates the returned profile URLs and supporting text, then merges duplicate profiles into a JSON response. Missing contacts stay empty.
 
-## How matching works
+**Stack** · Python 3.12, FastAPI, Pydantic, HTTPX and asyncio
 
-The [discovery service](app/services/prospect_service.py) checks each result for a supported profile URL and evidence of the requested topic and location. The [deduplication service](app/services/deduplication_service.py) uses hash maps and union-find to group results.
+## Run without provider credentials
 
-- The same canonical profile URL connects repeated results, including results with complementary contact details.
-- Different profile URLs can match when both the case-insensitive name and the extracted email agree.
-- Different names can share an inbox. Each name keeps its own match for that email. A shared name and city alone also leave profiles separate.
-
-The [regression tests](tests/test_deduplication.py) check all six input orders for three profiles sharing an inbox. Two matching profiles merge and the third stays separate in every order. See the [offline test run](docs/TEST_RUN.log).
-
-## Features
-
-- Pydantic validation of requests and responses
-- Optional OpenAI intent parsing with a rule-based fallback
-- Search via Brave Search or Google Programmable Search across LinkedIn, X, YouTube, Instagram, Facebook and Threads
-- Timeouts, retries, bounded concurrency and a five-minute in-memory cache by default
-- Optional API key authentication, a health endpoint and interactive API documentation
-
-## Setup
-
-Use Python 3.12. The commands below assume a Unix-like shell.
+Use a clean Python environment from the repository root. These tests use synthetic profiles and mocked HTTP responses. They do not send searches to a live provider.
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-# Edit .env to set BRAVE_SEARCH_API_KEY or both GOOGLE_CSE_KEY and GOOGLE_CSE_ID.
-# OPENAI_API_KEY is optional. Keep .env private.
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+On Windows PowerShell, activate the environment with `.\.venv\Scripts\Activate.ps1`. See the [recorded offline run](docs/TEST_RUN.log) for the 30 passing tests and the dependency warning.
+
+## How a query travels through the service
+
+```mermaid
+flowchart TD
+    A[Validate the query] --> B{Unexpired cache entry?}
+    B -->|Yes| C[Return a copy]
+    B -->|No| D[Extract audience and location]
+    D --> E[Search six sites concurrently]
+    E -->|All fail| F[Return HTTP 503]
+    E -->|At least one succeeds| G[Validate profiles and merge matches]
+    G -->|Complete search| H[Cache the response and return it]
+    G -->|Partial search| I[Return available matches without caching]
+```
+
+1. The [intent service](app/services/llm_service.py) uses the OpenAI API when configured. It falls back to rules if parsing is unavailable or fails.
+2. The [search client](app/services/search_service.py) uses Brave Search or Google Programmable Search. Supported sites are LinkedIn, X, YouTube, Instagram, Facebook and Threads. See the [platform registry](app/platforms/registry.py).
+3. The [extractor](app/services/profile_extractor.py) and [relevance checks](app/services/relevance_service.py) filter profile URLs and snippets before grouping results.
+4. The [deduplicator](app/services/deduplication_service.py) uses hash maps and union-find. Profiles connect by canonical URL or by a matching name and email. A shared inbox alone is insufficient.
+
+## What the tests establish
+
+| Scenario | Expected result | Evidence |
+| --- | --- | --- |
+| Repeat a successful query | The first request makes six mocked search calls. The repeat adds zero. | [HTTP mock](tests/test_prospect_discovery.py) |
+| Five sites fail temporarily | Empty and nonempty partial results both trigger a fresh search on retry. | [Recovery tests](tests/test_search_cache.py) |
+| All sites succeed with no matches | The empty response stays cached until expiry. | [Expiry test](tests/test_search_cache.py) |
+| Different people share an email | Only the matching name and email pair merges across all six input orders. | [Deduplication tests](tests/test_deduplication.py) |
+
+The [cache](app/services/prospect_service.py) is local to one service process, holds up to 256 entries and defaults to five minutes. A partial response can omit relevant profiles. A successful response does not guarantee complete coverage or confirm anyone's identity. Mock call counts do not predict live latency or cost.
+
+## Run the API locally
+
+Copy `.env.example` to `.env`. Configure `BRAVE_SEARCH_API_KEY` or both `GOOGLE_CSE_KEY` and `GOOGLE_CSE_ID`. The OpenAI key is optional. Keep credentials local and use only authorized data sources. See [configuration](app/config.py) and [security notes](docs/SECURITY.md).
+
+```bash
 uvicorn app.main:app --host 127.0.0.1 --port 4000 --env-file .env
 ```
 
-Open the [interactive API docs](http://localhost:4000/docs).
+Open [interactive docs](http://localhost:4000/docs). Check `GET /health` for `search_configured`. With a provider configured, a cache miss on the following request can use external API quota.
 
 ```bash
 curl -X POST http://localhost:4000/prospect-discovery \
@@ -42,13 +63,9 @@ curl -X POST http://localhost:4000/prospect-discovery \
   -d '{"query":"Football lovers in Washington DC in USA"}'
 ```
 
-When `APP_API_KEY` is configured, also provide `-H 'X-API-Key: <YOUR_API_KEY>'`.
+Add the `X-API-Key` header if `APP_API_KEY` is set. The [API](app/main.py) returns 401 for a rejected application key, 429 when request capacity is unavailable and 503 for missing provider credentials or a total search failure.
 
-Without search provider credentials, `POST /prospect-discovery` returns HTTP 503. The automated tests use offline fixtures.
-
-## Contract
-
-Example response for a successful search with no matches
+An empty successful response has this shape.
 
 ```json
 {
@@ -59,31 +76,11 @@ Example response for a successful search with no matches
 }
 ```
 
-If all searches fail, the API returns HTTP 503. Results depend on the search index and available snippets. Matching a profile URL does not verify a person's identity. See the [security notes](docs/SECURITY.md).
-
-## Example queries
-
-1. `Football lovers in Washington DC in USA`
-2. `Digital marketing agency owners in New York USA`
-3. `Startup founders in London UK`
-4. `Cricket lovers in Ahmedabad India`
-5. `Restaurant owners in Dubai UAE`
-
-The [offline tests](tests/test_prospect_discovery.py) cover all five query patterns and use an HTTP mock to check the six platform searches and cache reuse. Live discovery requires separate testing with provider credentials.
-
-## Automated tests
-
-```bash
-pip install -r requirements-dev.txt
-pytest -q
-ruff check app tests
-bandit -r app
-pip-audit -r requirements.txt
-```
-
-## Docker
+## Container and development tools
 
 ```bash
 docker build -t dxora-prospect-api .
-docker run --rm -p 4000:4000 --env-file .env dxora-prospect-api
+docker run --rm -p 127.0.0.1:4000:4000 --env-file .env dxora-prospect-api
 ```
+
+The development requirements include Ruff, Bandit and pip-audit. Run `ruff check app tests`, `bandit -r app` and `pip-audit -r requirements.txt` separately from the offline test suite.
