@@ -28,7 +28,7 @@ class DiscoveryService:
             if entry and entry[0] > now:
                 return entry[1].model_copy(deep=True)
         intent = await self.llm.understand(query)
-        hits, _failed = await self.search.discover(intent)
+        hits, failed_searches = await self.search.discover(intent)
         candidates = []
         # Repeated URLs may have different contact evidence. Merge after validation.
         for hit in hits:
@@ -39,7 +39,9 @@ class DiscoveryService:
         response = DiscoveryResponse(
             query=query, total_prospects=len(prospects), prospects=prospects
         )
-        if self.settings.cache_ttl_seconds:
+        # Return partial results now, but retry on the next request. An empty
+        # result is safe to cache only when all platform searches succeeded.
+        if self.settings.cache_ttl_seconds and failed_searches == 0:
             async with self._cache_lock:
                 # Bound to avoid unbounded growth on public endpoints.
                 if len(self._cache) >= 256:
