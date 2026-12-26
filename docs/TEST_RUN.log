@@ -1,4 +1,10 @@
-# Automated offline test execution, 23 Nov 2026
-# Mocked provider fixtures; live API credentials were not available.
-.......................                                                  [100%]
-23 passed in 0.67s
+# Dxora offline test run | 27 Dec 2026
+Python 3.12.16
+pytest 9.2.0
+# Synthetic profiles and mocked search responses. No live provider requests.
+# tests/test_deduplication.py checks all six input orders for a shared inbox,
+# transitive matches, stable ordering of namesakes and repeated profile details.
+$ python -m pytest -q --disable-warnings
+...........................                                              [100%]
+27 passed, 1 warning in 1.15s
+# Deprecation notice from Starlette TestClient for its httpx dependency.
